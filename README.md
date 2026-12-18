@@ -59,6 +59,7 @@ netmon -d 90                        # bare numbers are seconds; 0/inf = indefini
 netmon -i 2 --interface en1         # 2s sampling, specific ISP-link interface
 netmon --ping-target 9.9.9.9 --ping-target 1.1.1.1 --ping-interval 2
 netmon --no-ping                    # skip ICMP probing
+netmon --with-gateway               # also ping the router (segment device vs router vs ISP)
 netmon --headless -d 1h             # no TUI: one status line per interval (pipes/CI)
 netmon --snapshot-interval 60       # save a windowed report every 60s (default 300; 0 = off)
 netmon --report-dir ./reports       # custom report location
@@ -97,6 +98,39 @@ netmon reports delete netmon-2026…
 netmon reports clear --yes
 ```
 
+### LAN device discovery
+
+```sh
+netmon devices                      # devices from the ARP cache (IP, MAC, hostname, iface)
+netmon devices --sweep              # probe every subnet address first — finds quiet devices
+```
+
+The passive list only shows hosts this machine talked to recently; `--sweep` sends one UDP
+datagram per address (port 9, harmless) so the kernel ARP-resolves the whole subnet — a console
+mid-game shows up even though it never talks to your computer. No root required.
+
+### Debugging another device (e.g. a PS5 reporting packet loss)
+
+Per-app **bandwidth** is local-only (OS process tables), but the ICMP tooling works against
+**any** IP — use it to segment a problem another device reports:
+
+1. Find the device's IP: `netmon devices --sweep`, then match by MAC (PS5: Settings → Network →
+   Connection Status shows its IP and MAC).
+2. While the device is active (mid-game), run a long session covering all three segments:
+   `netmon -d 2h --with-gateway --ping-target <device-ip> --ping-target 1.1.1.1`
+3. Read the segments:
+   - drops on the **device target**, gateway + ISP clean → the device's own link (Wi-Fi
+     interference/distance/power-save — try wired) or its NIC;
+   - drops on the **gateway** too → LAN/AP problem, or this Mac's own link;
+   - **everything clean** while the device still reports loss → upstream of your router (ISP
+     peering toward the game server), or the device deprioritizes ICMP under load.
+
+Correlate exactly: after the session, `netmon reports show <id>` lists every drop timestamp —
+compare them with when the device displayed packet loss.
+
+Caveats: ping the device while it's awake (a sleeping console may ignore ICMP), and consoles
+often deprioritize ICMP under heavy download — judge by sustained drops, not single spikes.
+
 ## Platform notes
 
 - **macOS** (primary target): everything works without root. `nettop` is wrapped in
@@ -112,6 +146,7 @@ netmon reports clear --yes
 
 ```text
 main.rs ── cli.rs / config.rs          argument parsing, interface & report-dir resolution
+devices.rs                             ARP-cache LAN discovery (optional UDP subnet sweep)
 state.rs                               Shared (Arc<Mutex>) counters + series, ViewData projection
 collector/
   interfaces.rs   sysinfo counter deltas → throughput, peaks, chart series

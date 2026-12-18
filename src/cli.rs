@@ -25,6 +25,13 @@ pub enum Command {
         #[command(subcommand)]
         command: ReportsCommand,
     },
+    /// List devices seen on the local network (ARP cache; optional subnet sweep)
+    Devices {
+        /// Probe every address in the local subnet first, so quiet devices
+        /// (a console mid-game) appear even if this machine never talked to them
+        #[arg(long)]
+        sweep: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -85,6 +92,11 @@ pub struct RunArgs {
     /// Disable ICMP ping probing entirely
     #[arg(long)]
     pub no_ping: bool,
+
+    /// Also ping the detected LAN gateway, so you can segment loss:
+    /// device link vs router vs ISP
+    #[arg(long)]
+    pub with_gateway: bool,
 
     /// Auto-save a snapshot report every N seconds (0 disables; default 300)
     #[arg(long, default_value = "300", value_name = "SECS")]

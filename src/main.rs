@@ -1,6 +1,7 @@
 mod cli;
 mod collector;
 mod config;
+mod devices;
 mod format;
 mod headless;
 mod report;
@@ -39,6 +40,10 @@ fn real_main() -> anyhow::Result<()> {
     match cli.command {
         Some(Command::Reports { command }) => reports_cli(command),
         Some(Command::Run(args)) => monitor(args),
+        Some(Command::Devices { sweep }) => {
+            devices::run_devices(sweep);
+            Ok(())
+        }
         None => monitor(cli.run),
     }
 }

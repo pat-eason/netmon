@@ -24,13 +24,22 @@ impl Config {
         };
         let interval = args.interval.clamp(0.25, 60.0);
         let ping_interval = args.ping_interval.max(1.0).round();
-        let ping_targets = if args.no_ping {
+        let mut ping_targets = if args.no_ping {
             Vec::new()
         } else if args.ping_target.is_empty() {
             vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()]
         } else {
             args.ping_target.clone()
         };
+        // --with-gateway: add the router as a target so loss can be segmented
+        // (device link vs router vs ISP).
+        if args.with_gateway && !args.no_ping {
+            if let Some(gw) = detect_default_gateway() {
+                if !gw.is_empty() && !ping_targets.contains(&gw) {
+                    ping_targets.insert(0, gw);
+                }
+            }
+        }
         let report_dir = args.report_dir.clone().unwrap_or_else(|| {
             default_report_dir().unwrap_or_else(|| PathBuf::from(".netmon/reports"))
         });
@@ -83,6 +92,43 @@ pub fn detect_default_interface() -> Option<String> {
         if let Some(i) = toks.iter().position(|t| *t == "dev") {
             if let Some(name) = toks.get(i + 1) {
                 return Some((*name).to_string());
+            }
+        }
+    }
+    None
+}
+
+/// IP of the default-route gateway (macOS: `route -n get default`, Linux: `ip route`).
+pub fn detect_default_gateway() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("route")
+            .args(["-n", "get", "default"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("gateway:") {
+                let gw = rest.trim().to_string();
+                if !gw.is_empty() {
+                    return Some(gw);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("ip")
+            .args(["route", "show", "default"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let toks: Vec<&str> = text.split_whitespace().collect();
+        if let Some(i) = toks.iter().position(|t| *t == "via") {
+            if let Some(gw) = toks.get(i + 1) {
+                return Some((*gw).to_string());
             }
         }
     }

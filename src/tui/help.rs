@@ -52,10 +52,13 @@ pub fn draw(f: &mut Frame, area: Rect, cfg: &Config) {
         Line::from("  netmon reports list             # browse saved reports from the shell"),
         Line::from("  netmon reports show netmon-2026 # id or unique prefix"),
         Line::from("  netmon reports delete <id> · netmon reports clear --yes"),
+        Line::from("  netmon --with-gateway           # also ping the router (segment device vs router vs ISP)"),
+        Line::from("  netmon devices                  # LAN devices from the ARP cache"),
+        Line::from("  netmon devices --sweep          # probe every subnet address first (finds quiet devices)"),
         Line::from(""),
         Line::from(Span::styled("Notes", dim)),
-        Line::from(Span::styled("• No root needed on macOS. `sent` counts are estimates; loss percentages can briefly", dim)),
-        Line::from(Span::styled("  exceed reality right after a spike because in-flight packets haven't timed out yet.", dim)),
+        Line::from(Span::styled("• No root needed on macOS. `sent` comes from the observed icmp_seq range; a packet still", dim)),
+        Line::from(Span::styled("  in flight at a window boundary may briefly look lost in a snapshot report.", dim)),
         Line::from(Span::styled("• Peaks in reports are run-to-date, not window-scoped.", dim)),
     ];
 
