@@ -1,8 +1,11 @@
+pub mod devices_tab;
 pub mod help;
 pub mod live;
 pub mod reports;
 
 use std::io::{self, Stdout};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration as StdDuration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
@@ -17,7 +20,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{ListState, Paragraph, TableState, Tabs};
 use ratatui::{Frame, Terminal};
 
+use crate::collector::ping;
 use crate::config::Config;
+use crate::devices::{self, Device};
 use crate::report::{self, Report, ReportCursor};
 use crate::state::{lock_shared, SharedRef, ViewData};
 
@@ -25,6 +30,7 @@ use crate::state::{lock_shared, SharedRef, ViewData};
 pub enum Tab {
     Live,
     Reports,
+    Devices,
     Help,
 }
 
@@ -36,6 +42,14 @@ pub struct Ui {
     pub app_state: TableState,
     pub reports: Vec<Report>,
     pub report_state: ListState,
+    pub devices: Vec<Device>,
+    pub device_state: TableState,
+    pub sweeping: bool,
+    pub pinned: Vec<String>,
+    /// Background sweep drops its result here; the tick loop drains it.
+    pub sweep_slot: Arc<Mutex<Option<Vec<Device>>>>,
+    /// Collector threads spawned by Devices-tab pins; joined at shutdown.
+    pub extra_handles: Vec<JoinHandle<()>>,
     pub toast: Option<(String, Instant)>,
 }
 
@@ -45,6 +59,8 @@ impl Ui {
         app_state.select(Some(0));
         let mut report_state = ListState::default();
         report_state.select(Some(0));
+        let mut device_state = TableState::default();
+        device_state.select(Some(0));
         Self {
             tab: Tab::Live,
             paused: false,
@@ -53,6 +69,12 @@ impl Ui {
             app_state,
             reports: Vec::new(),
             report_state,
+            devices: Vec::new(),
+            device_state,
+            sweeping: false,
+            pinned: Vec::new(),
+            sweep_slot: Arc::new(Mutex::new(None)),
+            extra_handles: Vec::new(),
             toast: None,
         }
     }
@@ -77,6 +99,74 @@ impl Ui {
         if tab == Tab::Reports {
             self.reload_reports(cfg);
         }
+        if tab == Tab::Devices && self.devices.is_empty() && !self.sweeping {
+            self.refresh_devices();
+        }
+    }
+
+    fn refresh_devices(&mut self) {
+        let (devs, _unresolved) = devices::list_devices();
+        let n = devs.len();
+        self.devices = devs;
+        self.fix_device_selection();
+        self.toast(format!("{n} LAN device(s) from the ARP cache"));
+    }
+
+    fn fix_device_selection(&mut self) {
+        let len = self.devices.len();
+        if len == 0 {
+            self.device_state.select(None);
+        } else {
+            let sel = self.device_state.selected().unwrap_or(0).min(len - 1);
+            self.device_state.select(Some(sel));
+        }
+    }
+
+    fn start_sweep(&mut self) {
+        if self.sweeping {
+            return;
+        }
+        match devices::sweep_subnet() {
+            Some(hosts) => {
+                self.sweeping = true;
+                let slot = self.sweep_slot.clone();
+                let n = hosts.len();
+                thread::spawn(move || {
+                    devices::touch(&hosts);
+                    thread::sleep(StdDuration::from_millis(2500));
+                    let (devs, _unresolved) = devices::list_devices();
+                    if let Ok(mut s) = slot.lock() {
+                        *s = Some(devs);
+                    }
+                });
+                self.toast(format!("sweeping {n} subnet addresses…"));
+            }
+            None => self.toast("no sweepable subnet found".to_string()),
+        }
+    }
+
+    fn pin_selected(&mut self, shared: &SharedRef, cfg: &Config) {
+        let Some(sel) = self.device_state.selected() else {
+            return;
+        };
+        let Some(dev) = self.devices.get(sel) else {
+            return;
+        };
+        let ip = dev.ip.clone();
+        let interval = cfg.ping_interval.max(1.0);
+        let idx = {
+            let mut s = lock_shared(shared);
+            s.add_ping_target(ip.clone(), interval)
+        };
+        match idx {
+            Some(idx) => {
+                self.extra_handles
+                    .push(ping::spawn_one(shared.clone(), idx, ip.clone(), interval));
+                self.pinned.push(ip.clone());
+                self.toast(format!("pinging {ip} — watch the Live tab"));
+            }
+            None => self.toast(format!("{ip} is already a ping target")),
+        }
     }
 }
 
@@ -85,7 +175,7 @@ pub fn run_tui(
     cfg: &Config,
     deadline: Option<Instant>,
     cursor: &mut ReportCursor,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<JoinHandle<()>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
@@ -99,7 +189,8 @@ pub fn run_tui(
     terminal.show_cursor()?;
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    result
+    result?;
+    Ok(std::mem::take(&mut ui.extra_handles))
 }
 
 fn tui_loop(
@@ -138,6 +229,16 @@ fn tui_loop(
         if !ui.paused {
             let v = lock_shared(shared).view(300.0);
             ui.view = Some(v);
+        }
+        // Sweep results landing from the background thread.
+        if ui.sweeping {
+            let landed = ui.sweep_slot.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(devs) = landed {
+                ui.sweeping = false;
+                ui.devices = devs;
+                ui.fix_device_selection();
+                ui.toast(format!("{} device(s) after sweep", ui.devices.len()));
+            }
         }
         terminal.draw(|f| draw(f, ui, cfg, deadline))?;
     }
@@ -178,14 +279,16 @@ fn handle_key(
         KeyCode::Tab | KeyCode::BackTab => {
             let next = match ui.tab {
                 Tab::Live => Tab::Reports,
-                Tab::Reports => Tab::Help,
+                Tab::Reports => Tab::Devices,
+                Tab::Devices => Tab::Help,
                 Tab::Help => Tab::Live,
             };
             ui.switch_tab(next, cfg);
         }
         KeyCode::Char('1') => ui.switch_tab(Tab::Live, cfg),
         KeyCode::Char('2') => ui.switch_tab(Tab::Reports, cfg),
-        KeyCode::Char('3') => ui.switch_tab(Tab::Help, cfg),
+        KeyCode::Char('3') => ui.switch_tab(Tab::Devices, cfg),
+        KeyCode::Char('4') => ui.switch_tab(Tab::Help, cfg),
         KeyCode::Char('h') | KeyCode::Char('?') => ui.switch_tab(Tab::Help, cfg),
         KeyCode::Char('p') if ui.tab == Tab::Live => {
             ui.paused = !ui.paused;
@@ -195,6 +298,8 @@ fn handle_key(
                 "display resumed".to_string()
             });
         }
+        KeyCode::Char('p') if ui.tab == Tab::Devices => ui.pin_selected(shared, cfg),
+        KeyCode::Char('s') if ui.tab == Tab::Devices => ui.start_sweep(),
         KeyCode::Char('s') => {
             snapshot(shared, cfg, cursor, ui, last_snap);
         }
@@ -202,6 +307,7 @@ fn handle_key(
             ui.reload_reports(cfg);
             ui.toast(format!("{} report(s) reloaded", ui.reports.len()));
         }
+        KeyCode::Char('r') if ui.tab == Tab::Devices => ui.refresh_devices(),
         KeyCode::Up | KeyCode::Char('k') => scroll(ui, cfg, -1),
         KeyCode::Down | KeyCode::Char('j') => scroll(ui, cfg, 1),
         KeyCode::PageUp => scroll(ui, cfg, -10),
@@ -230,6 +336,15 @@ fn scroll(ui: &mut Ui, _cfg: &Config, delta: i64) {
             let next = (cur + delta).clamp(0, len as i64 - 1) as usize;
             ui.report_state.select(Some(next));
         }
+        Tab::Devices => {
+            let len = ui.devices.len();
+            if len == 0 {
+                return;
+            }
+            let cur = ui.device_state.selected().unwrap_or(0) as i64;
+            let next = (cur + delta).clamp(0, len as i64 - 1) as usize;
+            ui.device_state.select(Some(next));
+        }
         Tab::Help => {}
     }
 }
@@ -246,6 +361,14 @@ fn draw(f: &mut Frame, ui: &mut Ui, cfg: &Config, deadline: Option<Instant>) {
     match ui.tab {
         Tab::Live => live::draw(f, chunks[0], owned.as_ref(), ui, deadline),
         Tab::Reports => reports::draw(f, chunks[0], &ui.reports, &mut ui.report_state),
+        Tab::Devices => devices_tab::draw(
+            f,
+            chunks[0],
+            &ui.devices,
+            &mut ui.device_state,
+            ui.sweeping,
+            &ui.pinned,
+        ),
         Tab::Help => help::draw(f, chunks[0], cfg),
     }
     ui.view = owned;
@@ -266,12 +389,14 @@ fn footer(f: &mut Frame, area: Rect, ui: &mut Ui) {
     let idx = match ui.tab {
         Tab::Live => 0,
         Tab::Reports => 1,
-        Tab::Help => 2,
+        Tab::Devices => 2,
+        Tab::Help => 3,
     };
     let titles = vec![
         Line::from(" 1 · Live "),
         Line::from(" 2 · Reports "),
-        Line::from(" 3 · Help "),
+        Line::from(" 3 · Devices "),
+        Line::from(" 4 · Help "),
     ];
     let tabs = Tabs::new(titles).select(idx).divider("│").highlight_style(
         Style::default()
@@ -282,9 +407,12 @@ fn footer(f: &mut Frame, area: Rect, ui: &mut Ui) {
 
     let hints = match ui.tab {
         Tab::Live => {
-            "q quit · Tab/1·2·3 switch · p pause display · s save snapshot now · ↑↓ scroll apps"
+            "q quit · Tab/1-4 switch · p pause display · s save snapshot now · ↑↓ scroll apps"
         }
         Tab::Reports => "q quit · Tab switch · ↑↓ select report · r reload list",
+        Tab::Devices => {
+            "q quit · Tab switch · ↑↓ select device · r refresh · s sweep subnet · p pin → live ping"
+        }
         Tab::Help => "q quit · Tab switch",
     };
     f.render_widget(

@@ -35,6 +35,8 @@ pub struct PingReport {
     pub jitter_ms: Option<f64>,
     /// Individual drop events in this window: seconds since run start (capped at 500).
     pub drops: Vec<f64>,
+    /// Collector-side error (spawn failure, silently dead child) when present.
+    pub error: Option<String>,
     pub score: f64,
     pub grade: String,
     pub grade_label: String,
@@ -172,11 +174,16 @@ pub fn build_report(shared: &Shared, cursor: &mut ReportCursor, kind: &str) -> R
             jitter += (d - jitter) / 16.0;
         }
         let jitter_ms = if evs.len() >= 2 { Some(jitter) } else { None };
-        let (score, grade, label) = stability_grade(
-            loss_pct,
-            jitter_ms.unwrap_or(p.jitter),
-            avg_ms.unwrap_or(0.0),
-        );
+        // A broken probe gets no grade — an honest "?" beats a misleading A.
+        let (score, grade, label) = if p.error.is_some() {
+            (0.0, "?", "probe error")
+        } else {
+            stability_grade(
+                loss_pct,
+                jitter_ms.unwrap_or(p.jitter),
+                avg_ms.unwrap_or(0.0),
+            )
+        };
         // Individual drop events in this window (t = seconds since run start).
         let drops: Vec<f64> = p
             .loss_events
@@ -196,6 +203,7 @@ pub fn build_report(shared: &Shared, cursor: &mut ReportCursor, kind: &str) -> R
             max_ms,
             jitter_ms,
             drops,
+            error: p.error.clone(),
             score,
             grade: grade.to_string(),
             grade_label: label.to_string(),
@@ -436,6 +444,11 @@ pub fn format_report_text(r: &Report, path: Option<&Path>) -> String {
     } else {
         out.push_str("  ISP stability (ICMP):\n");
         for p in &r.ping {
+            let err_note = p
+                .error
+                .as_ref()
+                .map(|e| format!("  ERROR: {e}"))
+                .unwrap_or_default();
             let drop_note = if p.drops.is_empty() {
                 String::new()
             } else if p.drops.len() <= 4 {
@@ -456,7 +469,7 @@ pub fn format_report_text(r: &Report, path: Option<&Path>) -> String {
                 )
             };
             out.push_str(&format!(
-                "    {:<15} sent {:>5} recv {:>5} lost {:>4} ({:>5.1}%)  rtt {}/{}/{} ms  jitter {} ms  → {} {} ({:.0}){}\n",
+                "    {:<15} sent {:>5} recv {:>5} lost {:>4} ({:>5.1}%)  rtt {}/{}/{} ms  jitter {} ms  → {} {} ({:.0}){}{}\n",
                 p.host,
                 p.sent,
                 p.received,
@@ -469,7 +482,8 @@ pub fn format_report_text(r: &Report, path: Option<&Path>) -> String {
                 p.grade,
                 p.grade_label,
                 p.score,
-                drop_note
+                drop_note,
+                err_note
             ));
         }
     }

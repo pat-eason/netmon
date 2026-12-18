@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::config::detect_default_interface;
 
+#[derive(Clone)]
 pub struct Device {
     pub ip: String,
     /// "(incomplete)" when the entry never resolved.
@@ -34,15 +35,7 @@ pub fn run_devices(sweep: bool) {
             ),
         }
     }
-    let mut devices = arp_cache();
-    // Unresolved entries aren't devices — count them, drop them.
-    let unresolved = devices.iter().filter(|d| d.mac == "(incomplete)").count();
-    devices.retain(|d| d.mac != "(incomplete)");
-    devices.sort_by(|a, b| {
-        a.iface
-            .cmp(&b.iface)
-            .then(ip_key(&a.ip).cmp(&ip_key(&b.ip)))
-    });
+    let (devices, unresolved) = list_devices();
     println!("{:<17} {:<19} {:<28} IFACE", "IP", "MAC", "HOSTNAME");
     for d in &devices {
         println!(
@@ -70,6 +63,46 @@ pub fn run_devices(sweep: bool) {
     println!(
         "Consoles often show hostname '?'; match by MAC instead (PS5: Settings → Network → Connection Status)."
     );
+}
+
+/// Resolved ARP-cache devices (sorted by iface then IP), plus how many
+/// unresolved entries were skipped. Multicast/broadcast entries are dropped —
+/// they are not pinnable devices.
+pub fn list_devices() -> (Vec<Device>, usize) {
+    let all = arp_cache();
+    let unresolved = all.iter().filter(|d| d.mac == "(incomplete)").count();
+    let mut devices: Vec<Device> = all
+        .into_iter()
+        .filter(|d| d.mac != "(incomplete)" && !is_multicast(d))
+        .collect();
+    devices.sort_by(|a, b| {
+        a.iface
+            .cmp(&b.iface)
+            .then(ip_key(&a.ip).cmp(&ip_key(&b.ip)))
+    });
+    (devices, unresolved)
+}
+
+fn is_multicast(d: &Device) -> bool {
+    if d.mac == "ff:ff:ff:ff:ff:ff" {
+        return true;
+    }
+    match d.ip.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v)) => v.octets()[0] >= 224,
+        Ok(IpAddr::V6(_)) => d.ip.to_lowercase().starts_with("ff"),
+        Err(_) => true,
+    }
+}
+
+/// Subnet hosts of the default interface, for a UI-initiated sweep.
+pub fn sweep_subnet() -> Option<Vec<Ipv4Addr>> {
+    let iface = detect_default_interface().unwrap_or_default();
+    subnet_hosts(&iface)
+}
+
+/// Best-effort UDP touch of every host so the kernel ARP-resolves them.
+pub fn touch(hosts: &[Ipv4Addr]) {
+    udp_touch(hosts);
 }
 
 fn truncate(s: &str, n: usize) -> String {

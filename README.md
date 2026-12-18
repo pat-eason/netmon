@@ -70,11 +70,11 @@ netmon --report-dir ./reports       # custom report location
 | Key | Action |
 | --- | --- |
 | `q` / `Esc` / `Ctrl-C` | Quit — a final report is **always** saved |
-| `Tab`, `1` `2` `3` | Switch tabs: Live / Reports / Help |
-| `p` | Pause/resume the live display (collectors keep running) |
-| `s` | Save a snapshot report now |
-| `r` | Reload the reports list (Reports tab) |
-| `↑↓` / `jk` / `PgUp PgDn` | Scroll the apps table or reports list |
+| `Tab`, `1` `2` `3` `4` | Switch tabs: Live / Reports / Devices / Help |
+| `p` | Pause/resume the live display (Live) · **pin the selected device as a live ping target** (Devices) |
+| `s` | Save a snapshot report now (Live) · sweep the subnet (Devices) |
+| `r` | Reload the reports list (Reports) · refresh the device list (Devices) |
+| `↑↓` / `jk` / `PgUp PgDn` | Scroll the apps table, reports list, or devices table |
 
 ### Reports
 
@@ -108,6 +108,16 @@ netmon devices --sweep              # probe every subnet address first — finds
 The passive list only shows hosts this machine talked to recently; `--sweep` sends one UDP
 datagram per address (port 9, harmless) so the kernel ARP-resolves the whole subnet — a console
 mid-game shows up even though it never talks to your computer. No root required.
+
+The same inventory lives in the dashboard: the **Devices tab** (`3`) lists ARP-cache devices,
+`s` sweeps the subnet in the background, and `p` **pins the selected device as a live ping
+target mid-run** — its loss, individual drops, and stability grade appear on the Live tab
+immediately, and its latency series joins the saved reports.
+
+Note: pinning in the few seconds right after a sweep can hit a silent-probe window while the
+kernel's ARP state settles from the 254-address burst. Reports flag it explicitly
+(`ERROR: ping child exited without any output`, grade `? probe error`) instead of faking a
+100% loss — pin before sweeping, or a few seconds after, and the target measures normally.
 
 ### Debugging another device (e.g. a PS5 reporting packet loss)
 

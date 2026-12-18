@@ -73,14 +73,15 @@ fn monitor(args: RunArgs) -> anyhow::Result<()> {
     }
 
     let shared: state::SharedRef = Arc::new(Mutex::new(Shared::new(&cfg, running)));
-    let handles = collector::spawn_all(&shared, &cfg);
+    let mut handles = collector::spawn_all(&shared, &cfg);
     let deadline = cfg.duration.map(|d| Instant::now() + d);
     let mut cursor = ReportCursor::default();
 
     if cfg.headless {
         headless::run(&shared, &cfg, deadline, &mut cursor);
     } else {
-        tui::run_tui(&shared, &cfg, deadline, &mut cursor)?;
+        // Devices-tab pins spawn extra collectors; join them in the same shutdown.
+        handles.extend(tui::run_tui(&shared, &cfg, deadline, &mut cursor)?);
     }
 
     collector::shutdown(&shared, handles);

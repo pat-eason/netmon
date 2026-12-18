@@ -6,20 +6,21 @@ use std::thread::{self, JoinHandle};
 use crate::config::Config;
 use crate::state::{lock_shared, SharedRef};
 
-/// One thread per ping target. Reads the system `ping` output line by line and
-/// extracts `time=X ms` replies; loss is accounted from elapsed time vs interval
-/// so macOS (explicit timeout lines) and Linux (silent loss) behave the same.
+/// One thread per ping target. Reads the system `ping` output line by line:
+/// `time=X ms` replies feed RTT stats; loss comes from explicit macOS timeout
+/// lines and from icmp_seq gaps (Linux's silent loss), so both platforms agree.
 pub fn spawn(shared: SharedRef, cfg: &Config) -> Vec<JoinHandle<()>> {
     cfg.ping_targets
         .iter()
         .enumerate()
-        .map(|(idx, host)| {
-            let shared = shared.clone();
-            let host = host.clone();
-            let interval = cfg.ping_interval;
-            thread::spawn(move || run_target(shared, idx, host, interval))
-        })
+        .map(|(idx, host)| spawn_one(shared.clone(), idx, host.clone(), cfg.ping_interval))
         .collect()
+}
+
+/// Spawn the collector thread for one target. `idx` must be the target's slot
+/// in `Shared::pings` (created by `Shared::new` or `Shared::add_ping_target`).
+pub fn spawn_one(shared: SharedRef, idx: usize, host: String, interval: f64) -> JoinHandle<()> {
+    thread::spawn(move || run_target(shared, idx, host, interval))
 }
 
 fn run_target(shared: SharedRef, idx: usize, host: String, interval: f64) {
@@ -29,7 +30,7 @@ fn run_target(shared: SharedRef, idx: usize, host: String, interval: f64) {
         .arg(&int_str)
         .arg(&host)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
@@ -45,6 +46,29 @@ fn run_target(shared: SharedRef, idx: usize, host: String, interval: f64) {
         Some(o) => o,
         None => return,
     };
+    // Drain the child's stderr so its own complaints (e.g. sendto failures
+    // after an ARP flood) surface in the header instead of vanishing into a
+    // mysterious 100% loss. Transient by design: last_error, not p.error.
+    if let Some(stderr) = child.stderr.take() {
+        let shared2 = shared.clone();
+        let host2 = host.clone();
+        thread::spawn(move || {
+            let mut r = BufReader::new(stderr);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match r.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let msg = line.trim().to_string();
+                if msg.is_empty() {
+                    continue;
+                }
+                lock_shared(&shared2).last_error = Some(format!("ping {host2}: {msg}"));
+            }
+        });
+    }
     {
         let mut s = lock_shared(&shared);
         let t = s.now_t();
@@ -102,6 +126,16 @@ fn run_target(shared: SharedRef, idx: usize, host: String, interval: f64) {
                 if p.events.len() > 500_000 {
                     p.events.drain(0..250_000);
                 }
+            }
+        }
+    }
+    // Child exited. If it never produced a reply or a timeout line, mark the
+    // target: a silently dead probe must not masquerade as ordinary 100% loss.
+    {
+        let mut s = lock_shared(&shared);
+        if let Some(p) = s.pings.get_mut(idx) {
+            if p.recv == 0 && p.loss_events.is_empty() && p.error.is_none() {
+                p.error = Some("ping child exited without any output".to_string());
             }
         }
     }

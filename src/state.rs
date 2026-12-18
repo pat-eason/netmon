@@ -307,6 +307,23 @@ impl Shared {
     }
 
     /// Build one UI frame. `window_secs <= 0` skips chart data (headless mode).
+    /// Add a ping target mid-run (Devices-tab pin). The latency series is
+    /// backfilled with None so it stays aligned with series_t; the collector
+    /// thread (ping::spawn_one) must be started for the returned index.
+    /// Returns None if the host is already a target.
+    pub fn add_ping_target(&mut self, host: String, interval: f64) -> Option<usize> {
+        if self.pings.iter().any(|p| p.host == host) {
+            return None;
+        }
+        let idx = self.pings.len();
+        let mut t = PingTarget::new(host, interval);
+        // Start the DOWN grace period now; the collector resets it on spawn.
+        t.spawned_at = self.now_t();
+        self.pings.push(t);
+        self.series_lat.push(vec![None; self.series_t.len()]);
+        Some(idx)
+    }
+
     pub fn view(&self, window_secs: f64) -> ViewData {
         let now = self.now_t();
         let mut chart_rx = Vec::new();
@@ -376,5 +393,46 @@ impl Shared {
             chart_loss,
             last_error: self.last_error.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn test_cfg() -> Config {
+        Config {
+            duration: None,
+            interval: 1.0,
+            interface: None,
+            ping_targets: vec!["1.1.1.1".to_string()],
+            ping_interval: 1.0,
+            snapshot_interval: 0,
+            report_dir: PathBuf::from("/tmp"),
+            headless: true,
+            top: 10,
+        }
+    }
+
+    #[test]
+    fn add_ping_target_backfills_and_dedupes() {
+        let mut s = Shared::new(&test_cfg(), Arc::new(AtomicBool::new(true)));
+        assert_eq!(s.pings.len(), 1);
+        s.series_t = vec![1.0, 2.0, 3.0];
+        let idx = s.add_ping_target("192.168.1.50".to_string(), 1.0).unwrap();
+        assert_eq!(idx, 1);
+        assert_eq!(s.pings.len(), 2);
+        assert_eq!(s.series_lat.len(), 2);
+        // Latency series stays aligned with series_t: backfilled with None.
+        assert_eq!(s.series_lat[1], vec![None, None, None]);
+        // Grace period starts at pin time, not epoch.
+        assert!(s.pings[1].spawned_at > 0.0);
+        assert!(s.add_ping_target("192.168.1.50".to_string(), 1.0).is_none());
+        assert!(s.add_ping_target("1.1.1.1".to_string(), 1.0).is_none());
+        assert_eq!(s.pings.len(), 2);
     }
 }
