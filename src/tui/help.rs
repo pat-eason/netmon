@@ -1,0 +1,63 @@
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::Frame;
+
+use crate::config::Config;
+
+pub fn draw(f: &mut Frame, area: Rect, cfg: &Config) {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(Color::DarkGray);
+
+    let text = vec![
+        Line::from(Span::styled("What netmon measures", bold)),
+        Line::from("• Per-app bandwidth — deltas from macOS `nettop` (external interfaces only, loopback excluded)."),
+        Line::from("  On Linux it uses `nethogs -t` when installed (requires root). Names are resolved via `ps`."),
+        Line::from("• Interface throughput — sysinfo counter deltas on the ISP-link interface (default route, or --interface)."),
+        Line::from("• Packet loss & ISP stability — ICMP probes (`ping`) to each target. `sent` is inferred from"),
+        Line::from("  elapsed time ÷ ping interval, so macOS (explicit timeout lines) and Linux (silent loss) agree."),
+        Line::from("• TCP retransmits — cumulative counter from `netstat -s -p tcp` (macOS) or /proc/net/snmp (Linux):"),
+        Line::from("  retransmitted data packets are real-world evidence of loss on actual app traffic."),
+        Line::from("• Stability grade — score = 100 − 6·loss% − 0.8·min(jitter,30) − 0.05·min(avgRTT,200),"),
+        Line::from("  graded A ≥90 Excellent, B ≥78 Good, C ≥62 Fair, D ≥45 Poor, F <45 Unstable."),
+        Line::from(""),
+        Line::from(Span::styled("Keys", bold)),
+        Line::from("  q / Esc / Ctrl-C   quit (a final report is always saved)"),
+        Line::from("  Tab · 1 · 2 · 3    switch tabs (Live / Reports / Help)"),
+        Line::from("  p                  pause/resume the live display (collectors keep running)"),
+        Line::from("  s                  save a snapshot report now"),
+        Line::from("  r                  reload the reports list (Reports tab)"),
+        Line::from("  ↑↓ / j k / PgUp PgDn  scroll the apps table or reports list"),
+        Line::from(""),
+        Line::from(Span::styled("Reports", bold)),
+        Line::from(format!("• Saved as JSON in: {}", cfg.report_dir.display())),
+        Line::from("• One final report per run, plus a snapshot every --snapshot-interval seconds (default 300)."),
+        Line::from("• Each report covers the window since the previous one: windowed bytes, ICMP loss/latency/jitter,"),
+        Line::from("  per-target stability grades, top apps, TCP retransmits, and a downsampled series so the"),
+        Line::from("  Reports tab can redraw the throughput and latency charts for any past window."),
+        Line::from(""),
+        Line::from(Span::styled("CLI examples", bold)),
+        Line::from("  netmon                          # run indefinitely (default)"),
+        Line::from("  netmon -d 5m                    # monitor for 5 minutes, save report, exit"),
+        Line::from("  netmon -d 90                    # bare numbers are seconds"),
+        Line::from("  netmon --headless -d 1h         # one status line per interval, no TUI"),
+        Line::from("  netmon --ping-target 9.9.9.9 --ping-target 1.1.1.1 --ping-interval 2"),
+        Line::from("  netmon --interface en1 -i 2     # specific ISP-link interface, 2s sampling"),
+        Line::from("  netmon reports list             # browse saved reports from the shell"),
+        Line::from("  netmon reports show netmon-2026 # id or unique prefix"),
+        Line::from("  netmon reports delete <id> · netmon reports clear --yes"),
+        Line::from(""),
+        Line::from(Span::styled("Notes", dim)),
+        Line::from(Span::styled("• No root needed on macOS. `sent` counts are estimates; loss percentages can briefly", dim)),
+        Line::from(Span::styled("  exceed reality right after a spike because in-flight packets haven't timed out yet.", dim)),
+        Line::from(Span::styled("• Peaks in reports are run-to-date, not window-scoped.", dim)),
+    ];
+
+    f.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(" Help ")),
+        area,
+    );
+}
