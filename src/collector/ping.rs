@@ -71,6 +71,8 @@ fn run_target(shared: SharedRef, idx: usize, host: String, interval: f64) {
             let t = s.now_t();
             if let Some(p) = s.pings.get_mut(idx) {
                 if let Some(sq) = seq {
+                    // A reply that skipped seqs reveals earlier silent losses (Linux).
+                    p.note_gap_before(t, sq);
                     p.observe_seq(sq);
                 }
                 p.recv += 1;
@@ -94,6 +96,7 @@ fn run_target(shared: SharedRef, idx: usize, host: String, interval: f64) {
             let mut s = lock_shared(&shared);
             let t = s.now_t();
             if let Some(p) = s.pings.get_mut(idx) {
+                p.note_lost(t, seq);
                 p.observe_seq(seq);
                 p.events.push((t, seq, None));
                 if p.events.len() > 500_000 {
@@ -156,5 +159,29 @@ mod tests {
             Some(7)
         );
         assert_eq!(parse_seq("no sequence here"), None);
+    }
+
+    #[test]
+    fn records_drops_from_timeouts_and_gaps_deduped() {
+        use crate::state::PingTarget;
+        let mut p = PingTarget::new("h".into(), 1.0);
+        // Consecutive replies → no drops.
+        p.note_gap_before(1.0, 0);
+        p.observe_seq(0);
+        p.note_gap_before(2.0, 1);
+        p.observe_seq(1);
+        assert!(p.loss_events.is_empty());
+        // Reply seq 4 after max 1 → 2 and 3 recorded lost at detection time.
+        p.note_gap_before(4.0, 4);
+        p.observe_seq(4);
+        assert_eq!(p.loss_events, vec![(4.0, 2), (4.0, 3)]);
+        // macOS timeout for seq 5, then reply seq 7 reveals gap 5..6:
+        // 5 is deduped, 6 is new.
+        p.note_lost(5.0, 5);
+        p.observe_seq(5);
+        p.note_gap_before(7.0, 7);
+        p.observe_seq(7);
+        assert_eq!(p.loss_events, vec![(4.0, 2), (4.0, 3), (5.0, 5), (7.0, 6)]);
+        assert_eq!(p.seq_sent(), 8); // seqs 0..=7
     }
 }

@@ -30,8 +30,14 @@ review afterwards.
 | --- | --- | --- |
 | Per-app bandwidth (↓/↑ per second + totals) | `nettop` CSV deltas (macOS) | External interfaces only — loopback excluded. Full process names resolved via `ps`. Runs under a pty (`script -q /dev/null`) because nettop block-buffers when piped. |
 | Interface throughput, peaks, totals | `sysinfo` counter deltas | The "ISP link" interface is auto-detected from the default route (`route -n get default`), or set with `--interface`. |
-| Packet loss | ICMP probes (`ping`) to each target | `sent` is derived from the observed `icmp_seq` range (replies **and** macOS timeout lines), so an in-flight packet is never miscounted as lost. |
+| Packet loss | ICMP probes (`ping`) to each target | `sent` is derived from the observed `icmp_seq` range (replies **and** macOS timeout lines), so an in-flight packet is never miscounted as lost. Every individual drop is recorded as a timestamped event — immediately from macOS timeout lines, or when a later reply reveals missing seqs (Linux's silent loss). |
 | Latency / jitter / ISP stability grade | ping RTTs | Jitter = RFC3550 interarrival EWMA. Grade score = `100 − 6·loss% − 0.8·min(jitter,30) − 0.05·min(avgRTT,200)` → A ≥90, B ≥78, C ≥62, D ≥45, F below. |
+
+Drops are surfaced everywhere, not just as aggregates: red block markers along the latency-chart
+baseline (one per dropped packet, live and in past reports), a **Last drop** recency column plus
+color-coded Lost/Loss cells in the stability table, a running `⚠ N drops (last … ago)` headline
+note, per-target drop counts in headless mode, and drop timestamps saved in every report.
+Target is marked **DOWN** (red) after 15s without a reply.
 | TCP retransmits | `netstat -s -p tcp` (macOS) / `/proc/net/snmp` (Linux) | Real-world loss evidence on actual app traffic, polled every 5s. |
 
 ## Build & install
@@ -79,7 +85,8 @@ Every run saves JSON reports to `~/Library/Application Support/netmon/reports`
 - a **snapshot** report every `--snapshot-interval` seconds during long runs.
 
 Each report contains: window totals/averages, run peaks, per-target ICMP sent/received/lost,
-min/avg/max RTT, window jitter, stability score + grade, TCP retransmits, top apps by window
+min/avg/max RTT, window jitter, **drop-event timestamps** (redrawn as red markers on the
+Reports-tab charts), stability score + grade, TCP retransmits, top apps by window
 bytes, and a downsampled time series (≤3000 points) so the **Reports tab redraws the throughput
 and latency charts for any past window**.
 

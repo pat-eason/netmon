@@ -33,6 +33,8 @@ pub struct PingReport {
     pub avg_ms: Option<f64>,
     pub max_ms: Option<f64>,
     pub jitter_ms: Option<f64>,
+    /// Individual drop events in this window: seconds since run start (capped at 500).
+    pub drops: Vec<f64>,
     pub score: f64,
     pub grade: String,
     pub grade_label: String,
@@ -54,6 +56,8 @@ pub struct SeriesReport {
     pub rx_bps: Vec<f64>,
     pub tx_bps: Vec<f64>,
     pub lat_ms: Vec<Vec<Option<f64>>>,
+    /// Per target: drop-event times (seconds since run start) for chart markers.
+    pub drops: Vec<Vec<f64>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -173,6 +177,14 @@ pub fn build_report(shared: &Shared, cursor: &mut ReportCursor, kind: &str) -> R
             jitter_ms.unwrap_or(p.jitter),
             avg_ms.unwrap_or(0.0),
         );
+        // Individual drop events in this window (t = seconds since run start).
+        let drops: Vec<f64> = p
+            .loss_events
+            .iter()
+            .filter(|(t, _)| *t > t1 && *t <= t2)
+            .map(|(t, _)| *t)
+            .take(500)
+            .collect();
         ping_reports.push(PingReport {
             host: p.host.clone(),
             sent,
@@ -183,6 +195,7 @@ pub fn build_report(shared: &Shared, cursor: &mut ReportCursor, kind: &str) -> R
             avg_ms,
             max_ms,
             jitter_ms,
+            drops,
             score,
             grade: grade.to_string(),
             grade_label: label.to_string(),
@@ -271,6 +284,18 @@ pub fn build_report(shared: &Shared, cursor: &mut ReportCursor, kind: &str) -> R
             rx_bps: rx_d,
             tx_bps: tx_d,
             lat_ms: lat_d,
+            drops: shared
+                .pings
+                .iter()
+                .map(|p| {
+                    p.loss_events
+                        .iter()
+                        .filter(|(t, _)| *t > t1 && *t <= t2)
+                        .map(|(t, _)| *t)
+                        .take(500)
+                        .collect()
+                })
+                .collect(),
         },
     }
 }
@@ -411,8 +436,27 @@ pub fn format_report_text(r: &Report, path: Option<&Path>) -> String {
     } else {
         out.push_str("  ISP stability (ICMP):\n");
         for p in &r.ping {
+            let drop_note = if p.drops.is_empty() {
+                String::new()
+            } else if p.drops.len() <= 4 {
+                format!(
+                    "  drops {} @ {}",
+                    p.drops.len(),
+                    p.drops
+                        .iter()
+                        .map(|t| human_dur(*t))
+                        .collect::<Vec<_>>()
+                        .join("/")
+                )
+            } else {
+                format!(
+                    "  drops {} (last @ {})",
+                    p.drops.len(),
+                    human_dur(*p.drops.last().unwrap_or(&0.0))
+                )
+            };
             out.push_str(&format!(
-                "    {:<15} sent {:>5} recv {:>5} lost {:>4} ({:>5.1}%)  rtt {}/{}/{} ms  jitter {} ms  → {} {} ({:.0})\n",
+                "    {:<15} sent {:>5} recv {:>5} lost {:>4} ({:>5.1}%)  rtt {}/{}/{} ms  jitter {} ms  → {} {} ({:.0}){}\n",
                 p.host,
                 p.sent,
                 p.received,
@@ -424,7 +468,8 @@ pub fn format_report_text(r: &Report, path: Option<&Path>) -> String {
                 fmt_opt_ms(p.jitter_ms),
                 p.grade,
                 p.grade_label,
-                p.score
+                p.score,
+                drop_note
             ));
         }
     }

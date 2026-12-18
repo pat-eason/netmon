@@ -50,12 +50,23 @@ pub fn run(shared: &SharedRef, cfg: &Config, deadline: Option<Instant>, cursor: 
                         format!("{} DOWN", p.host)
                     } else {
                         format!(
-                            "{} {} loss {:.1}%",
+                            "{} {} loss {:.1}%{}",
                             p.host,
                             p.avg_ms
                                 .map(|m| format!("{:.0}ms", m))
                                 .unwrap_or_else(|| "-".to_string()),
-                            p.loss_pct
+                            p.loss_pct,
+                            if p.drops > 0 {
+                                format!(
+                                    " {}drp(last {})",
+                                    p.drops,
+                                    human_dur(
+                                        (v.uptime - p.last_drop_t.unwrap_or(v.uptime)).max(0.0)
+                                    )
+                                )
+                            } else {
+                                String::new()
+                            }
                         )
                     }
                 })

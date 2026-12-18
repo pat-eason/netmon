@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Child;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,6 +51,11 @@ pub struct PingTarget {
     /// sent = max_seq - min_seq + 1, which never counts the in-flight packet.
     pub min_seq: Option<u64>,
     pub max_seq: Option<u64>,
+    /// Individual packet-drop events: (t seconds since start, icmp_seq). Recorded
+    /// from macOS timeout lines immediately, and from seq gaps revealed by later
+    /// replies (the Linux path, where ping stays silent on loss). Deduplicated.
+    pub loss_events: Vec<(f64, u64)>,
+    pub lost_seqs: HashSet<u64>,
     /// (t seconds since start, icmp_seq, rtt ms or None for an observed timeout)
     /// for every accounted packet — used for windowed reports.
     pub events: Vec<(f64, u64, Option<f64>)>,
@@ -72,6 +77,8 @@ impl PingTarget {
             last_reply_t: None,
             min_seq: None,
             max_seq: None,
+            loss_events: Vec::new(),
+            lost_seqs: HashSet::new(),
             events: Vec::new(),
             error: None,
         }
@@ -82,10 +89,33 @@ impl PingTarget {
         self.max_seq = Some(self.max_seq.map_or(seq, |m| m.max(seq)));
     }
 
+    /// Record one lost seq as a drop event (deduplicated, capped).
+    pub fn note_lost(&mut self, t: f64, seq: u64) {
+        if self.lost_seqs.insert(seq) {
+            self.loss_events.push((t, seq));
+            if self.loss_events.len() > 100_000 {
+                let keep: HashSet<u64> = self.loss_events.iter().map(|(_, s)| *s).collect();
+                self.lost_seqs = keep;
+            }
+        }
+    }
+
     pub fn seq_sent(&self) -> u64 {
         match (self.min_seq, self.max_seq) {
             (Some(mn), Some(mx)) if mx >= mn => mx - mn + 1,
             _ => 0,
+        }
+    }
+
+    /// Detect seqs skipped between the previous max and this reply (Linux-style
+    /// silent loss) and record them as drop events at detection time.
+    pub fn note_gap_before(&mut self, t: f64, seq: u64) {
+        if let Some(mx) = self.max_seq {
+            if seq > mx + 1 {
+                for miss in (mx + 1)..seq.min(mx + 1 + 10_000) {
+                    self.note_lost(t, miss);
+                }
+            }
         }
     }
 }
@@ -101,6 +131,9 @@ pub struct PingStat {
     pub max_ms: Option<f64>,
     pub jitter_ms: f64,
     pub last_rtt_ms: Option<f64>,
+    /// Number of recorded drop events and when the most recent one was detected.
+    pub drops: u64,
+    pub last_drop_t: Option<f64>,
     pub down: bool,
     pub error: Option<String>,
 }
@@ -129,6 +162,8 @@ pub struct ViewData {
     pub chart_tx: Vec<(f64, f64)>,
     /// One point series per ping target (loss ticks are simply absent).
     pub chart_lat: Vec<Vec<(f64, f64)>>,
+    /// Drop-event markers for the latency chart: (t, 0.0), merged across targets.
+    pub chart_loss: Vec<(f64, f64)>,
     pub last_error: Option<String>,
 }
 
@@ -262,6 +297,8 @@ impl Shared {
                     max_ms: p.max,
                     jitter_ms: p.jitter,
                     last_rtt_ms: p.last_rtt,
+                    drops: p.loss_events.len() as u64,
+                    last_drop_t: p.loss_events.last().map(|(t, _)| *t),
                     down,
                     error: p.error.clone(),
                 }
@@ -275,6 +312,7 @@ impl Shared {
         let mut chart_rx = Vec::new();
         let mut chart_tx = Vec::new();
         let mut chart_lat: Vec<Vec<(f64, f64)>> = Vec::new();
+        let mut chart_loss: Vec<(f64, f64)> = Vec::new();
         let mut t0 = 0.0;
         if window_secs > 0.0 {
             t0 = (now - window_secs).max(0.0);
@@ -301,6 +339,18 @@ impl Shared {
                         .collect()
                 })
                 .collect();
+            // Merge drop events across targets as baseline markers (y = 0).
+            chart_loss = self
+                .pings
+                .iter()
+                .flat_map(|p| {
+                    p.loss_events
+                        .iter()
+                        .filter(|(t, _)| *t >= t0)
+                        .map(|(t, _)| (*t, 0.0))
+                })
+                .collect();
+            chart_loss.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         }
         ViewData {
             uptime: now,
@@ -323,6 +373,7 @@ impl Shared {
             chart_rx,
             chart_tx,
             chart_lat,
+            chart_loss,
             last_error: self.last_error.clone(),
         }
     }

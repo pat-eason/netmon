@@ -84,6 +84,25 @@ fn header(f: &mut Frame, area: Rect, v: &ViewData, ui: &Ui, deadline: Option<Ins
 
     // Worst grade across targets for the headline.
     let grade_note = worst_grade_note(v);
+    // Drop summary for the headline: total drop events + recency of the last one.
+    let total_drops: u64 = v.pings.iter().map(|p| p.drops).sum();
+    let drop_note = if total_drops > 0 {
+        let last = v
+            .pings
+            .iter()
+            .filter_map(|p| p.last_drop_t)
+            .fold(f64::MIN, f64::max);
+        if last > f64::MIN {
+            format!(
+                "   ⚠ {total_drops} drops (last {} ago)",
+                human_dur((v.uptime - last).max(0.0))
+            )
+        } else {
+            format!("   ⚠ {total_drops} drops")
+        }
+    } else {
+        String::new()
+    };
     let ping_note = v
         .pings
         .iter()
@@ -115,7 +134,7 @@ fn header(f: &mut Frame, area: Rect, v: &ViewData, ui: &Ui, deadline: Option<Ins
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(format!(
-            "   Σ ↓ {} ↑ {}   peak ↓ {}/s ↑ {}/s   {}   {}{}",
+            "   Σ ↓ {} ↑ {}   peak ↓ {}/s ↑ {}/s   {}   {}",
             human_bytes_u(v.rx_bytes),
             human_bytes_u(v.tx_bytes),
             human_bytes(v.peak_rx),
@@ -126,11 +145,19 @@ fn header(f: &mut Frame, area: Rect, v: &ViewData, ui: &Ui, deadline: Option<Ins
                 ping_note
             },
             grade_note,
-            match &v.last_error {
-                Some(e) => format!("   ⚠ {e}"),
-                None => String::new(),
-            },
         )),
+        Span::styled(
+            drop_note,
+            if total_drops > 0 {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            },
+        ),
+        Span::raw(match &v.last_error {
+            Some(e) => format!("   ⚠ {e}"),
+            None => String::new(),
+        }),
     ]);
     f.render_widget(Paragraph::new(body).block(block), area);
 }
@@ -227,7 +254,7 @@ fn latency_chart(f: &mut Frame, area: Rect, v: &ViewData) {
         );
         return;
     }
-    if v.chart_lat.iter().all(|a| a.is_empty()) {
+    if v.chart_lat.iter().all(|a| a.is_empty()) && v.chart_loss.is_empty() {
         f.render_widget(
             Paragraph::new(" waiting for ping replies… ").block(block),
             area,
@@ -244,7 +271,7 @@ fn latency_chart(f: &mut Frame, area: Rect, v: &ViewData) {
         .fold(0.0f64, f64::max)
         .max(5.0)
         * 1.2;
-    let datasets: Vec<Dataset> = v
+    let mut datasets: Vec<Dataset> = v
         .chart_lat
         .iter()
         .zip(hosts.iter())
@@ -258,6 +285,17 @@ fn latency_chart(f: &mut Frame, area: Rect, v: &ViewData) {
                 .data(data)
         })
         .collect();
+    // Red markers along the baseline: every individual packet drop in the window.
+    if !v.chart_loss.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("drops")
+                .marker(Marker::Block)
+                .graph_type(GraphType::Scatter)
+                .style(Style::default().fg(Color::Red))
+                .data(&v.chart_loss),
+        );
+    }
     let x_axis = Axis::default()
         .style(Style::default().fg(Color::DarkGray))
         .bounds([xmin, xmax])
@@ -371,11 +409,24 @@ fn stability_table(f: &mut Frame, area: Rect, v: &ViewData) {
             } else {
                 Cell::from(format!("{letter} {label}")).style(grade_style)
             };
+            // Any nonzero loss lights up the Lost/Loss cells; recency gets its own column.
+            let loss_style = if p.loss_pct >= 5.0 {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            } else if p.lost > 0 {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default()
+            };
+            let last_drop_cell = match p.last_drop_t {
+                Some(t) => Cell::from(format!("{} ago", human_dur((v.uptime - t).max(0.0))))
+                    .style(Style::default().fg(Color::Red)),
+                None => Cell::from("—"),
+            };
             let base = Row::new(vec![
                 Cell::from(p.host.clone()),
                 Cell::from(p.sent.to_string()),
-                Cell::from(p.lost.to_string()),
-                Cell::from(format!("{:.1}%", p.loss_pct)),
+                Cell::from(p.lost.to_string()).style(loss_style),
+                Cell::from(format!("{:.1}%", p.loss_pct)).style(loss_style),
                 Cell::from(
                     p.avg_ms
                         .map(|m| format!("{:.1}", m))
@@ -391,6 +442,7 @@ fn stability_table(f: &mut Frame, area: Rect, v: &ViewData) {
                         .unwrap_or_else(|| "-".to_string()),
                 )),
                 Cell::from(format!("{:.1}", p.jitter_ms)),
+                last_drop_cell,
                 grade_cell,
             ]);
             if p.error.is_some() || p.down {
@@ -414,12 +466,21 @@ fn stability_table(f: &mut Frame, area: Rect, v: &ViewData) {
             Constraint::Length(7),
             Constraint::Length(9),
             Constraint::Length(6),
+            Constraint::Length(10),
             Constraint::Length(12),
         ],
     )
     .header(
         Row::new(vec![
-            "Target", "Sent", "Lost", "Loss", "Avg ms", "Min/Max", "Jitter", "Grade",
+            "Target",
+            "Sent",
+            "Lost",
+            "Loss",
+            "Avg ms",
+            "Min/Max",
+            "Jitter",
+            "Last drop",
+            "Grade",
         ])
         .style(header_style),
     )

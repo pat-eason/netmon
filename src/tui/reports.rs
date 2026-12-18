@@ -122,9 +122,27 @@ fn detail(f: &mut Frame, area: Rect, r: &Report) {
         lines.push(Line::from("ICMP probing disabled"));
     }
     for p in &r.ping {
+        let drop_note = if p.drops.is_empty() {
+            String::new()
+        } else if p.drops.len() <= 3 {
+            format!(
+                " · drops @ {}",
+                p.drops
+                    .iter()
+                    .map(|t| human_dur(*t))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            )
+        } else {
+            format!(
+                " · {} drops (last @ {})",
+                p.drops.len(),
+                human_dur(*p.drops.last().unwrap_or(&0.0))
+            )
+        };
         lines.push(Line::from(vec![
             Span::raw(format!(
-                "{}: sent {} recv {} lost {} ({:.1}%) · rtt {}/{}/{} ms · jitter {} ms → ",
+                "{}: sent {} recv {} lost {} ({:.1}%) · rtt {}/{}/{} ms · jitter {} ms{} → ",
                 p.host,
                 p.sent,
                 p.received,
@@ -134,6 +152,7 @@ fn detail(f: &mut Frame, area: Rect, r: &Report) {
                 opt_ms(p.avg_ms),
                 opt_ms(p.max_ms),
                 opt_ms(p.jitter_ms),
+                drop_note,
             )),
             Span::styled(
                 format!("{} {} ({:.0})", p.grade, p.grade_label, p.score),
@@ -268,7 +287,12 @@ fn charts(f: &mut Frame, area: Rect, r: &Report) {
         .borders(Borders::ALL)
         .title(" ICMP latency · ms (window) ");
     let any_lat = r.series.lat_ms.iter().any(|a| !a.is_empty());
-    if !any_lat {
+    let drop_pts: Vec<(f64, f64)> = {
+        let mut pts: Vec<(f64, f64)> = r.series.drops.iter().flatten().map(|t| (*t, 0.0)).collect();
+        pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        pts
+    };
+    if !any_lat && drop_pts.is_empty() {
         f.render_widget(Paragraph::new(" no latency data ").block(block), cols[1]);
     } else {
         let datasets_pts: Vec<Vec<(f64, f64)>> = r
@@ -299,7 +323,7 @@ fn charts(f: &mut Frame, area: Rect, r: &Report) {
             .fold(0.0f64, f64::max)
             .max(5.0)
             * 1.2;
-        let datasets: Vec<Dataset> = datasets_pts
+        let mut datasets: Vec<Dataset> = datasets_pts
             .iter()
             .zip(r.series.hosts.iter())
             .enumerate()
@@ -312,6 +336,17 @@ fn charts(f: &mut Frame, area: Rect, r: &Report) {
                     .data(data)
             })
             .collect();
+        // Redraw every recorded drop as a red baseline marker.
+        if !drop_pts.is_empty() {
+            datasets.push(
+                Dataset::default()
+                    .name("drops")
+                    .marker(Marker::Block)
+                    .graph_type(GraphType::Scatter)
+                    .style(Style::default().fg(Color::Red))
+                    .data(&drop_pts),
+            );
+        }
         let chart = Chart::new(datasets)
             .block(block)
             .x_axis(
