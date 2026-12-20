@@ -37,7 +37,7 @@ sleep 1 # select a clean report (skip the newest)
 tmux capture-pane -e -p -t shots >"$TMP/reports.ansi"
 
 tmux send-keys -t shots 3
-sleep 1 # Devices tab (passive ARP load)
+sleep 2.5 # Devices tab — wait for the background ARP load to land before pinning
 tmux send-keys -t shots p
 sleep 1 # pin the selected device (router)
 tmux send-keys -t shots s

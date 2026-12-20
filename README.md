@@ -39,9 +39,12 @@ including red markers for every recorded drop.
 
 ### Devices tab (`3`)
 
-The LAN's ARP-cache inventory (IP · MAC · hostname · interface). `s` sweeps the whole subnet in
-the background so quiet devices appear; `p` **pins the selected device as a live ping target
-mid-run** — no restart, and its loss/drops/grade join the Live tab and every later report.
+The LAN's ARP-cache inventory (IP · MAC · **NAME** · **VENDOR** · interface). NAME is your alias
+from `aliases.json`, else the ARP hostname, else Bonjour/mDNS; VENDOR comes from the IEEE registry
+bundled in the binary (see [Friendly names](#friendly-names)). `r` refresh and `s` subnet sweep
+both run in the background — the UI stays responsive and quiet devices show up after a sweep.
+`p` **pins the selected device as a live ping target mid-run** — no restart, and its
+loss/drops/grade join the Live tab and every later report.
 
 ![The Devices tab after a subnet sweep, router pinned as a live ping target](docs/shots/devices.png)
 
@@ -195,13 +198,16 @@ processes, joins every thread, and always writes the final report.
 ## Tests
 
 ```sh
-cargo test    # 9 unit tests: nettop CSV rows, ping time/seq parsing, drop recording via
+cargo test    # 13 unit tests: nettop CSV rows, ping time/seq parsing, drop recording via
               # timeouts + seq gaps (deduped), ARP line parsing, duration parsing,
-              # mid-run target addition (series alignment + dedup)
+              # mid-run target addition (series alignment + dedup), friendly-name folding
+              # (.app bundles, reverse-DNS, .exe), MAC/alias-key normalization, and
+              # vendor lookup against the bundled IEEE registry
 ```
 
 ## Regenerating the screenshots
 
 ```sh
-./docs/screenshot.sh    # tmux + headless Chrome; scrubs hostname, home dir, LAN MACs/IPs
+./docs/screenshot.sh    # tmux + headless Chrome; scrubs hostnames (long + short), home dir,
+                        # and LAN MACs/IPs via length-preserving permutations
 ```
