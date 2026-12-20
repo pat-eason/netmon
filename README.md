@@ -14,7 +14,7 @@ Four tabs: **Live** (the dashboard above), **Reports** (browse and re-chart any 
 
 | Metric | Source | Notes |
 | --- | --- | --- |
-| Per-app bandwidth (↓/↑ per second + totals) | `nettop` CSV deltas (macOS) | External interfaces only — loopback excluded. Full process names resolved via `ps`. Runs under a pty (`script -q /dev/null`) because nettop block-buffers when piped. |
+| Per-app bandwidth (↓/↑ per second + totals) | `nettop` CSV deltas (macOS) | External interfaces only — loopback excluded. Full process paths resolved via `ps` and grouped by friendly name (all Chrome helpers → one **Google Chrome** row). Runs under a pty (`script -q /dev/null`) because nettop block-buffers when piped. |
 | Interface throughput, peaks, totals | `sysinfo` counter deltas | The "ISP link" interface is auto-detected from the default route (`route -n get default`), or set with `--interface`. |
 | Packet loss | ICMP probes (`ping`) to each target | `sent` is derived from the observed `icmp_seq` range (replies **and** macOS timeout lines), so an in-flight packet is never miscounted as lost. Every individual drop is recorded as a timestamped event — immediately from macOS timeout lines, or when a later reply reveals missing seqs (Linux's silent loss). |
 | Latency / jitter / ISP stability grade | ping RTTs | Jitter = RFC3550 interarrival EWMA. Grade score = `100 − 6·loss% − 0.8·min(jitter,30) − 0.05·min(avgRTT,200)` → A ≥90, B ≥78, C ≥62, D ≥45, F below. |
@@ -115,6 +115,25 @@ netmon reports delete netmon-2026…
 netmon reports clear --yes
 ```
 
+### Friendly names
+
+- **Apps** are grouped by friendly name: every Chrome helper process collapses into one
+  **Google Chrome** row (the outermost `.app` bundle in the executable path wins), and
+  reverse-DNS daemons fold to a readable name (`io.tailscale.ipn.macsys.network-extension` →
+  **Tailscale**). The PID column shows `-` when several processes share a row.
+- **Devices** get a **NAME** column — your alias, else the ARP hostname, else Bonjour/mDNS —
+  and a **VENDOR** column from the IEEE OUI registry, bundled in the binary via the
+  `oui-data` crate (MA-L/MA-M/MA-S registries, no downloads).
+- **Alias your own devices** in `~/Library/Application Support/netmon/aliases.json`
+  (Linux: `~/.local/share/netmon/aliases.json`):
+
+  ```json
+  { "ac:84:c6:3d:5a:27": "PS5", "192.168.1.50": "Desk Lamp" }
+  ```
+
+  Keys are MACs (any colon/dash style, case-insensitive) or IPs; aliases beat every other
+  name source.
+
 ### Debugging another device (e.g. a PS5 reporting packet loss)
 
 Per-app **bandwidth** is local-only (OS process tables), but the ICMP tooling works against
@@ -155,6 +174,7 @@ output`) instead of faking 100% loss — pin before sweeping, or a few seconds a
 ```text
 main.rs ── cli.rs / config.rs          argument parsing, interface & report-dir resolution
 devices.rs                             ARP-cache LAN discovery (optional UDP subnet sweep)
+names.rs                               friendly names: .app bundles, aliases, OUI vendors, mDNS
 state.rs                               Shared (Arc<Mutex>) counters + series, ViewData projection
 collector/
   interfaces.rs   sysinfo counter deltas → throughput, peaks, chart series

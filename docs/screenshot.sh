@@ -19,7 +19,7 @@ HOSTNAME_STR=$(hostname)
 cargo build --release
 
 # Real background traffic so charts and the apps table are populated.
-( while :; do curl -s -o /dev/null --max-time 8 "https://speed.cloudflare.com/__down?bytes=8000000"; done ) &
+(while :; do curl -s -o /dev/null --max-time 8 "https://speed.cloudflare.com/__down?bytes=8000000"; done) &
 TRAFFIC=$!
 trap 'kill $TRAFFIC 2>/dev/null || true; tmux kill-session -t shots 2>/dev/null || true' EXIT
 
@@ -27,23 +27,30 @@ tmux kill-session -t shots 2>/dev/null || true
 tmux new-session -d -s shots -x 150 -y 40
 tmux send-keys -t shots "./target/release/netmon --with-gateway --ping-target 1.1.1.1 --ping-target 192.0.2.1 --snapshot-interval 0" Enter
 
-sleep 25                                    # let charts, apps, and drop markers accumulate
-tmux capture-pane -e -p -t shots > "$TMP/live.ansi"
+sleep 25 # let charts, apps, and drop markers accumulate
+tmux capture-pane -e -p -t shots >"$TMP/live.ansi"
 
-tmux send-keys -t shots 2; sleep 1.5        # Reports tab
-tmux send-keys -t shots Down; sleep 1       # select a clean report (skip the newest)
-tmux capture-pane -e -p -t shots > "$TMP/reports.ansi"
+tmux send-keys -t shots 2
+sleep 1.5 # Reports tab
+tmux send-keys -t shots Down
+sleep 1 # select a clean report (skip the newest)
+tmux capture-pane -e -p -t shots >"$TMP/reports.ansi"
 
-tmux send-keys -t shots 3; sleep 1          # Devices tab (passive ARP load)
-tmux send-keys -t shots p; sleep 1          # pin the selected device (router)
-tmux send-keys -t shots s; sleep 7          # sweep the subnet, wait for it to land
-tmux capture-pane -e -p -t shots > "$TMP/devices.ansi"
+tmux send-keys -t shots 3
+sleep 1 # Devices tab (passive ARP load)
+tmux send-keys -t shots p
+sleep 1 # pin the selected device (router)
+tmux send-keys -t shots s
+sleep 7 # sweep the subnet, wait for it to land
+tmux capture-pane -e -p -t shots >"$TMP/devices.ansi"
 
-tmux send-keys -t shots 4; sleep 1          # Help tab
-tmux capture-pane -e -p -t shots > "$TMP/help.ansi"
+tmux send-keys -t shots 4
+sleep 1 # Help tab
+tmux capture-pane -e -p -t shots >"$TMP/help.ansi"
 
-tmux send-keys -t shots q; sleep 3          # quit — the final report text prints to the pane
-tmux capture-pane -e -p -t shots > "$TMP/report-text.ansi"
+tmux send-keys -t shots q
+sleep 3 # quit — the final report text prints to the pane
+tmux capture-pane -e -p -t shots >"$TMP/report-text.ansi"
 
 tmux kill-session -t shots
 kill $TRAFFIC 2>/dev/null || true
@@ -63,6 +70,8 @@ HEXT = str.maketrans(HEXD, HEXM)
 
 def scrub(text):
     text = text.replace(hostname, "studio-mac.local")
+    # Short hostname — shows up in the device NAME column via ARP/mDNS.
+    text = text.replace(hostname.split(".")[0], "studio-mac")
     text = text.replace("/Users/peason", "/Users/demo")
     # MACs (arp style: 1-2 hex digits per group).
     text = re.sub(
@@ -151,10 +160,10 @@ PYEOF
 
 # HTML → PNG at 2x for crisp text.
 for name in live reports devices help report-text; do
-    LINES=$(python3 -c "print(sum(1 for _ in open('$TMP/$name.html').read().split('<pre>')[1].split('</pre>')[0].split(chr(10))))")
-    H=$(( LINES * 17 + 28 ))
-    "$CHROME" --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=2 \
-        --window-size=1210,"$H" --screenshot="$OUT/$name.png" "file://$TMP/$name.html" 2>/dev/null
-    echo "→ $OUT/$name.png"
+	LINES=$(python3 -c "print(sum(1 for _ in open('$TMP/$name.html').read().split('<pre>')[1].split('</pre>')[0].split(chr(10))))")
+	H=$((LINES * 17 + 28))
+	"$CHROME" --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=2 \
+		--window-size=1210,"$H" --screenshot="$OUT/$name.png" "file://$TMP/$name.html" 2>/dev/null
+	echo "→ $OUT/$name.png"
 done
 rm -rf "$TMP"

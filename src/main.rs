@@ -4,6 +4,7 @@ mod config;
 mod devices;
 mod format;
 mod headless;
+mod names;
 mod report;
 mod state;
 mod tui;

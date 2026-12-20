@@ -44,9 +44,11 @@ pub struct Ui {
     pub report_state: ListState,
     pub devices: Vec<Device>,
     pub device_state: TableState,
-    pub sweeping: bool,
+    /// Background device loading (passive refresh or sweep) — the message
+    /// shows in the tab title; the result lands in sweep_slot.
+    pub busy: Option<String>,
     pub pinned: Vec<String>,
-    /// Background sweep drops its result here; the tick loop drains it.
+    /// Background loads drop their result here; the tick loop drains it.
     pub sweep_slot: Arc<Mutex<Option<Vec<Device>>>>,
     /// Collector threads spawned by Devices-tab pins; joined at shutdown.
     pub extra_handles: Vec<JoinHandle<()>>,
@@ -71,7 +73,7 @@ impl Ui {
             report_state,
             devices: Vec::new(),
             device_state,
-            sweeping: false,
+            busy: None,
             pinned: Vec::new(),
             sweep_slot: Arc::new(Mutex::new(None)),
             extra_handles: Vec::new(),
@@ -99,17 +101,25 @@ impl Ui {
         if tab == Tab::Reports {
             self.reload_reports(cfg);
         }
-        if tab == Tab::Devices && self.devices.is_empty() && !self.sweeping {
+        if tab == Tab::Devices && self.devices.is_empty() && self.busy.is_none() {
             self.refresh_devices();
         }
     }
 
+    /// Loads the ARP cache and resolves names/vendors on a background thread
+    /// (mDNS + OUI registry are too slow for the key handler).
     fn refresh_devices(&mut self) {
-        let (devs, _unresolved) = devices::list_devices();
-        let n = devs.len();
-        self.devices = devs;
-        self.fix_device_selection();
-        self.toast(format!("{n} LAN device(s) from the ARP cache"));
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("loading ARP cache…".to_string());
+        let slot = self.sweep_slot.clone();
+        thread::spawn(move || {
+            let (devs, _unresolved) = devices::list_devices();
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(devs);
+            }
+        });
     }
 
     fn fix_device_selection(&mut self) {
@@ -123,14 +133,14 @@ impl Ui {
     }
 
     fn start_sweep(&mut self) {
-        if self.sweeping {
+        if self.busy.is_some() {
             return;
         }
         match devices::sweep_subnet() {
             Some(hosts) => {
-                self.sweeping = true;
-                let slot = self.sweep_slot.clone();
                 let n = hosts.len();
+                self.busy = Some(format!("sweeping {n} addresses…"));
+                let slot = self.sweep_slot.clone();
                 thread::spawn(move || {
                     devices::touch(&hosts);
                     thread::sleep(StdDuration::from_millis(2500));
@@ -139,7 +149,6 @@ impl Ui {
                         *s = Some(devs);
                     }
                 });
-                self.toast(format!("sweeping {n} subnet addresses…"));
             }
             None => self.toast("no sweepable subnet found".to_string()),
         }
@@ -230,14 +239,14 @@ fn tui_loop(
             let v = lock_shared(shared).view(300.0);
             ui.view = Some(v);
         }
-        // Sweep results landing from the background thread.
-        if ui.sweeping {
+        // Background device loads (refresh or sweep) landing.
+        if ui.busy.is_some() {
             let landed = ui.sweep_slot.lock().ok().and_then(|mut slot| slot.take());
             if let Some(devs) = landed {
-                ui.sweeping = false;
+                ui.busy = None;
                 ui.devices = devs;
                 ui.fix_device_selection();
-                ui.toast(format!("{} device(s) after sweep", ui.devices.len()));
+                ui.toast(format!("{} device(s) loaded", ui.devices.len()));
             }
         }
         terminal.draw(|f| draw(f, ui, cfg, deadline))?;
@@ -366,7 +375,7 @@ fn draw(f: &mut Frame, ui: &mut Ui, cfg: &Config, deadline: Option<Instant>) {
             chunks[0],
             &ui.devices,
             &mut ui.device_state,
-            ui.sweeping,
+            ui.busy.as_deref(),
             &ui.pinned,
         ),
         Tab::Help => help::draw(f, chunks[0], cfg),

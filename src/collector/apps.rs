@@ -1,6 +1,9 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+
+use crate::names::friendly_process;
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -180,9 +183,9 @@ fn ps_name_map() -> HashMap<u32, String> {
             if let Some((pid_s, path)) = line.split_once(char::is_whitespace) {
                 if let Ok(pid) = pid_s.trim().parse::<u32>() {
                     let path = path.trim();
-                    let base = path.rsplit('/').next().unwrap_or(path);
-                    if !base.is_empty() {
-                        map.insert(pid, base.to_string());
+                    if !path.is_empty() {
+                        // Full path: friendly_process() extracts the .app bundle from it.
+                        map.insert(pid, path.to_string());
                     }
                 }
             }
@@ -199,9 +202,14 @@ fn commit(
     top: usize,
 ) {
     let mut s = lock_shared(shared);
-    let mut apps: Vec<AppStat> = Vec::with_capacity(pending.len());
+    // Aggregate by friendly name: six Chrome helpers become one "Google Chrome"
+    // row. Per-pid totals stay keyed by pid (reports diff them against the
+    // cursor) but carry the friendly name so grouping is consistent.
+    let mut by_name: HashMap<String, AppStat> = HashMap::new();
+    let mut multi: HashSet<String> = HashSet::new();
     for (pid, trunc, bin, bout) in pending {
-        let name = names.get(pid).cloned().unwrap_or_else(|| trunc.clone());
+        let raw = names.get(pid).cloned().unwrap_or_else(|| trunc.clone());
+        let name = friendly_process(&raw);
         let entry = s
             .app_totals
             .entry(*pid)
@@ -209,14 +217,33 @@ fn commit(
         entry.0 = name.clone();
         entry.1 = entry.1.saturating_add(*bin);
         entry.2 = entry.2.saturating_add(*bout);
-        apps.push(AppStat {
+        let agg = by_name.entry(name.clone()).or_insert_with(|| AppStat {
             pid: *pid,
-            name,
-            rx_bps: *bin as f64 / interval,
-            tx_bps: *bout as f64 / interval,
-            rx_bytes: entry.1,
-            tx_bytes: entry.2,
+            name: name.clone(),
+            rx_bps: 0.0,
+            tx_bps: 0.0,
+            rx_bytes: 0,
+            tx_bytes: 0,
         });
+        if agg.pid != *pid {
+            multi.insert(name);
+        }
+        agg.rx_bps += *bin as f64 / interval;
+        agg.tx_bps += *bout as f64 / interval;
+    }
+    // Cumulative totals span every pid ever seen under the same friendly name,
+    // not just this tick's contributors.
+    for (nm, rx, tx) in s.app_totals.values() {
+        if let Some(a) = by_name.get_mut(nm) {
+            a.rx_bytes += *rx;
+            a.tx_bytes += *tx;
+        }
+    }
+    let mut apps: Vec<AppStat> = by_name.into_values().collect();
+    for a in &mut apps {
+        if multi.contains(&a.name) {
+            a.pid = 0; // several processes behind this name — the UI shows "-"
+        }
     }
     apps.sort_by(|a, b| {
         (b.rx_bps + b.tx_bps)

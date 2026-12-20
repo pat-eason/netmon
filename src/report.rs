@@ -214,20 +214,27 @@ pub fn build_report(shared: &Shared, cursor: &mut ReportCursor, kind: &str) -> R
         .tcp_retrans
         .map(|c| c.saturating_sub(cursor.tcp_retrans));
 
-    let mut apps: Vec<AppReport> = Vec::new();
+    // Group window deltas by friendly name (all Chrome helpers → one row).
+    let mut grouped: HashMap<String, (u64, u64, u32)> = HashMap::new();
     for (pid, (name, crx, ctx)) in &shared.app_totals {
         let (prx, ptx) = cursor.app_totals.get(pid).copied().unwrap_or((0, 0));
         let drx = crx.saturating_sub(prx);
         let dtx = ctx.saturating_sub(ptx);
         if drx + dtx > 0 {
-            apps.push(AppReport {
-                pid: *pid,
-                name: name.clone(),
-                rx_bytes: drx,
-                tx_bytes: dtx,
-            });
+            let e = grouped.entry(name.clone()).or_insert((0, 0, *pid));
+            e.0 = e.0.saturating_add(drx);
+            e.1 = e.1.saturating_add(dtx);
         }
     }
+    let mut apps: Vec<AppReport> = grouped
+        .into_iter()
+        .map(|(name, (rx_bytes, tx_bytes, pid))| AppReport {
+            pid,
+            name,
+            rx_bytes,
+            tx_bytes,
+        })
+        .collect();
     apps.sort_by_key(|a| std::cmp::Reverse(a.rx_bytes.saturating_add(a.tx_bytes)));
     apps.truncate(40);
 

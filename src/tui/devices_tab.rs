@@ -14,20 +14,18 @@ pub fn draw(
     area: Rect,
     devices: &[Device],
     state: &mut TableState,
-    sweeping: bool,
+    busy: Option<&str>,
     pinned: &[String],
 ) {
-    let title = if sweeping {
-        " LAN devices · sweeping subnet… "
-    } else {
-        " LAN devices · ARP cache "
+    let title = match busy {
+        Some(msg) => format!(" LAN devices · {msg} "),
+        None => " LAN devices · ARP cache · name = alias → hostname → Bonjour ".to_string(),
     };
     let block = Block::default().borders(Borders::ALL).title(title);
     if devices.is_empty() {
-        let msg = if sweeping {
-            " sweeping the subnet… "
-        } else {
-            " no devices loaded — press r (ARP cache) or s (sweep subnet) "
+        let msg = match busy {
+            Some(m) => format!(" {m} "),
+            None => " no devices loaded — press r (ARP cache) or s (sweep subnet) ".to_string(),
         };
         f.render_widget(Paragraph::new(msg).block(block), area);
         return;
@@ -43,7 +41,16 @@ pub fn draw(
             Row::new(vec![
                 Cell::from(d.ip.clone()),
                 Cell::from(d.mac.clone()),
-                Cell::from(truncate(&d.host, 30)),
+                Cell::from(if d.name.is_empty() {
+                    "—".to_string()
+                } else {
+                    truncate(&d.name, 30)
+                }),
+                Cell::from(if d.vendor.is_empty() {
+                    "—".to_string()
+                } else {
+                    truncate(&d.vendor, 26)
+                }),
                 Cell::from(d.iface.clone()),
                 status,
             ])
@@ -54,13 +61,14 @@ pub fn draw(
         [
             Constraint::Length(16),
             Constraint::Length(18),
-            Constraint::Min(8),
+            Constraint::Min(12),
+            Constraint::Length(26),
             Constraint::Length(8),
             Constraint::Length(10),
         ],
     )
     .header(
-        Row::new(vec!["IP", "MAC", "HOSTNAME", "IFACE", ""]).style(
+        Row::new(vec!["IP", "MAC", "NAME", "VENDOR", "IFACE", ""]).style(
             Style::default()
                 .fg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),

@@ -19,6 +19,10 @@ pub struct Device {
     /// "?" when no hostname is known.
     pub host: String,
     pub iface: String,
+    /// Friendly name: alias → ARP hostname → mDNS (filled by names::resolve_devices).
+    pub name: String,
+    /// MAC vendor from the IEEE OUI registry (filled by names::resolve_devices).
+    pub vendor: String,
 }
 
 pub fn run_devices(sweep: bool) {
@@ -36,14 +40,24 @@ pub fn run_devices(sweep: bool) {
         }
     }
     let (devices, unresolved) = list_devices();
-    println!("{:<17} {:<19} {:<28} IFACE", "IP", "MAC", "HOSTNAME");
+    println!(
+        "{:<17} {:<19} {:<26} {:<28} IFACE",
+        "IP", "MAC", "NAME", "VENDOR"
+    );
     for d in &devices {
+        let name = if d.name.is_empty() {
+            "—".to_string()
+        } else {
+            truncate(&d.name, 26)
+        };
+        let vendor = if d.vendor.is_empty() {
+            "—".to_string()
+        } else {
+            truncate(&d.vendor, 28)
+        };
         println!(
-            "{:<17} {:<19} {:<28} {}",
-            d.ip,
-            d.mac,
-            truncate(&d.host, 28),
-            d.iface
+            "{:<17} {:<19} {:<26} {:<28} {}",
+            d.ip, d.mac, name, vendor, d.iface
         );
     }
     println!(
@@ -61,8 +75,14 @@ pub fn run_devices(sweep: bool) {
         }
     );
     println!(
-        "Consoles often show hostname '?'; match by MAC instead (PS5: Settings → Network → Connection Status)."
+        "Consoles often show no name; match by MAC or vendor (PS5: Settings → Network → Connection Status)."
     );
+    if let Some(p) = crate::names::aliases_path() {
+        println!(
+            "Name your own devices in {} — e.g. {{\"ac:84:c6:3d:5a:27\": \"PS5\"}}",
+            p.display()
+        );
+    }
 }
 
 /// Resolved ARP-cache devices (sorted by iface then IP), plus how many
@@ -80,6 +100,7 @@ pub fn list_devices() -> (Vec<Device>, usize) {
             .cmp(&b.iface)
             .then(ip_key(&a.ip).cmp(&ip_key(&b.ip)))
     });
+    crate::names::resolve_devices(&mut devices);
     (devices, unresolved)
 }
 
@@ -247,6 +268,8 @@ pub fn parse_arp_line(line: &str) -> Option<Device> {
         mac,
         host: t[0].to_string(),
         iface,
+        name: String::new(),
+        vendor: String::new(),
     })
 }
 

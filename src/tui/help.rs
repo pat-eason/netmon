@@ -57,6 +57,20 @@ pub fn draw(f: &mut Frame, area: Rect, cfg: &Config) {
         Line::from("  netmon devices                  # LAN devices from the ARP cache"),
         Line::from("  netmon devices --sweep          # probe every subnet address first (finds quiet devices)"),
         Line::from(""),
+        Line::from(Span::styled("Friendly names", bold)),
+        Line::from("• Apps are grouped by friendly name: every Chrome helper collapses into one \"Google Chrome\""),
+        Line::from("  row (outermost .app bundle in the executable path); reverse-DNS daemons fold to a"),
+        Line::from("  title-cased segment (io.tailscale.… → \"Tailscale\"). PID shows \"-\" for grouped rows."),
+        Line::from("• Devices get NAME (your alias → ARP hostname → Bonjour/mDNS) and VENDOR (IEEE OUI"),
+        Line::from("  registry bundled in the binary — no downloads)."),
+        Line::from(format!(
+            "• Alias your own devices in {}",
+            crate::names::aliases_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<app-data>/aliases.json".to_string())
+        )),
+        Line::from("  e.g. {\"ac:84:c6:3d:5a:27\": \"PS5\"} — MAC or IP keys, case-insensitive."),
+        Line::from(""),
         Line::from(Span::styled("Notes", dim)),
         Line::from(Span::styled("• No root needed on macOS. `sent` comes from the observed icmp_seq range; a packet still", dim)),
         Line::from(Span::styled("  in flight at a window boundary may briefly look lost in a snapshot report.", dim)),
