@@ -1,28 +1,14 @@
 # netmon
 
 Interactive CLI network monitor for macOS (with experimental Linux support): see **which apps
-are using your bandwidth**, **how many packets are being lost**, and **whether your ISP link
+are using your bandwidth**, **exactly when packets are dropped**, and **whether your ISP link
 is stable** — as a live terminal dashboard with tables and graphs, plus saved reports you can
-review afterwards.
+review afterwards. No root required.
 
-```text
-┌ NETMON · iface en0 · apps: nettop · sample 1s ────────────── up 5m12s · indefinite ┐
-│ ↓ 1.2 MB/s  ↑ 310 KB/s  Σ ↓ 380 MB ↑ 96 MB  peak ↓ 8.1 MB/s  1.1.1.1 27ms 0.0%loss │
-├──────────────────── Throughput · en0 ─────────────────┬──── ICMP latency · ms ─────┤
-│        ╭─╮      download ─────                        │      ╭╮  1.1.1.1 ─────     │
-│ ═══════╯ ╰╮════ upload ──────                         │ ═════╯╰═ 8.8.8.8  ─────    │
-├───────────────────────────────────────────────────────┴────────────────────────────┤
-│ Apps by bandwidth · nettop                                                          │
-│ ▶ Google Chrome Helper   72119   801.2 KB/s   12.3 KB/s   148.9 MB   2.0 MB        │
-│   opencode.exe           16016   382.6 KB/s  105.3 KB/s   461.2 KB  105.3 KB        │
-├───────────────────────────────────────┬────────────────────────────────────────────┤
-│ ISP stability · ICMP loss & latency   │ Interfaces (* = ISP link)                  │
-│ Target   Sent Lost Loss  Avg  Jit Grd │ *en0    1.2 MB/s   310.2 KB/s   380.1 MB   │
-│ 1.1.1.1   312    0  0.0%  27.1  1.2 A │  lo0    8.2 MB/s     8.2 MB/s     2.1 GB   │
-│ TCP retransmits: 3 (0.2/s)            │                                            │
-└───────────────────────────────────────┴────────────────────────────────────────────┘
- 1 · Live │ 2 · Reports │ 3 · Help
-```
+![The Live tab: throughput, per-app bandwidth, ICMP latency with drop markers, ISP stability](docs/shots/live.png)
+
+Four tabs: **Live** (the dashboard above), **Reports** (browse and re-chart any saved window),
+**Devices** (LAN inventory — pin any device as a live ping target mid-run), and **Help**.
 
 ## What it measures
 
@@ -32,13 +18,36 @@ review afterwards.
 | Interface throughput, peaks, totals | `sysinfo` counter deltas | The "ISP link" interface is auto-detected from the default route (`route -n get default`), or set with `--interface`. |
 | Packet loss | ICMP probes (`ping`) to each target | `sent` is derived from the observed `icmp_seq` range (replies **and** macOS timeout lines), so an in-flight packet is never miscounted as lost. Every individual drop is recorded as a timestamped event — immediately from macOS timeout lines, or when a later reply reveals missing seqs (Linux's silent loss). |
 | Latency / jitter / ISP stability grade | ping RTTs | Jitter = RFC3550 interarrival EWMA. Grade score = `100 − 6·loss% − 0.8·min(jitter,30) − 0.05·min(avgRTT,200)` → A ≥90, B ≥78, C ≥62, D ≥45, F below. |
+| TCP retransmits | `netstat -s -p tcp` (macOS) / `/proc/net/snmp` (Linux) | Real-world loss evidence on actual app traffic, polled every 5s. |
 
 Drops are surfaced everywhere, not just as aggregates: red block markers along the latency-chart
 baseline (one per dropped packet, live and in past reports), a **Last drop** recency column plus
 color-coded Lost/Loss cells in the stability table, a running `⚠ N drops (last … ago)` headline
 note, per-target drop counts in headless mode, and drop timestamps saved in every report.
-Target is marked **DOWN** (red) after 15s without a reply.
-| TCP retransmits | `netstat -s -p tcp` (macOS) / `/proc/net/snmp` (Linux) | Real-world loss evidence on actual app traffic, polled every 5s. |
+A target is marked **DOWN** (red) after 15s without a reply — the blackholed probe target in the
+screenshot above shows exactly that.
+
+## The dashboard
+
+### Reports tab (`2`)
+
+Every saved report is a browsable window: summary stats, per-target stability with drop
+timestamps, top apps — and the throughput/latency charts **redrawn from the saved series**,
+including red markers for every recorded drop.
+
+![The Reports tab re-charting a past window](docs/shots/reports.png)
+
+### Devices tab (`3`)
+
+The LAN's ARP-cache inventory (IP · MAC · hostname · interface). `s` sweeps the whole subnet in
+the background so quiet devices appear; `p` **pins the selected device as a live ping target
+mid-run** — no restart, and its loss/drops/grade join the Live tab and every later report.
+
+![The Devices tab after a subnet sweep, router pinned as a live ping target](docs/shots/devices.png)
+
+### Help tab (`4`)
+
+![The Help tab: metrics, keys, reports, CLI examples](docs/shots/help.png)
 
 ## Build & install
 
@@ -63,6 +72,9 @@ netmon --with-gateway               # also ping the router (segment device vs ro
 netmon --headless -d 1h             # no TUI: one status line per interval (pipes/CI)
 netmon --snapshot-interval 60       # save a windowed report every 60s (default 300; 0 = off)
 netmon --report-dir ./reports       # custom report location
+netmon devices                      # list LAN devices (ARP cache)
+netmon devices --sweep              # ... after probing every subnet address
+netmon reports list                 # browse saved reports
 ```
 
 ### Keys (TUI)
@@ -76,7 +88,7 @@ netmon --report-dir ./reports       # custom report location
 | `r` | Reload the reports list (Reports) · refresh the device list (Devices) |
 | `↑↓` / `jk` / `PgUp PgDn` | Scroll the apps table, reports list, or devices table |
 
-### Reports
+### Saved reports
 
 Every run saves JSON reports to `~/Library/Application Support/netmon/reports`
 (Linux: `~/.local/share/netmon/reports`):
@@ -87,9 +99,14 @@ Every run saves JSON reports to `~/Library/Application Support/netmon/reports`
 
 Each report contains: window totals/averages, run peaks, per-target ICMP sent/received/lost,
 min/avg/max RTT, window jitter, **drop-event timestamps** (redrawn as red markers on the
-Reports-tab charts), stability score + grade, TCP retransmits, top apps by window
-bytes, and a downsampled time series (≤3000 points) so the **Reports tab redraws the throughput
-and latency charts for any past window**.
+Reports-tab charts), stability score + grade (or `? probe error` when a probe child failed —
+never a fake number), TCP retransmits, top apps by window bytes, and a downsampled time series
+(≤3000 points).
+
+On quit the final report also prints to the terminal (and `netmon reports show <id>` replays
+any saved one):
+
+![The final report printed on exit](docs/shots/report-text.png)
 
 ```sh
 netmon reports list                 # newest first: window, avg rates, loss, grade
@@ -98,35 +115,14 @@ netmon reports delete netmon-2026…
 netmon reports clear --yes
 ```
 
-### LAN device discovery
-
-```sh
-netmon devices                      # devices from the ARP cache (IP, MAC, hostname, iface)
-netmon devices --sweep              # probe every subnet address first — finds quiet devices
-```
-
-The passive list only shows hosts this machine talked to recently; `--sweep` sends one UDP
-datagram per address (port 9, harmless) so the kernel ARP-resolves the whole subnet — a console
-mid-game shows up even though it never talks to your computer. No root required.
-
-The same inventory lives in the dashboard: the **Devices tab** (`3`) lists ARP-cache devices,
-`s` sweeps the subnet in the background, and `p` **pins the selected device as a live ping
-target mid-run** — its loss, individual drops, and stability grade appear on the Live tab
-immediately, and its latency series joins the saved reports.
-
-Note: pinning in the few seconds right after a sweep can hit a silent-probe window while the
-kernel's ARP state settles from the 254-address burst. Reports flag it explicitly
-(`ERROR: ping child exited without any output`, grade `? probe error`) instead of faking a
-100% loss — pin before sweeping, or a few seconds after, and the target measures normally.
-
 ### Debugging another device (e.g. a PS5 reporting packet loss)
 
 Per-app **bandwidth** is local-only (OS process tables), but the ICMP tooling works against
 **any** IP — use it to segment a problem another device reports:
 
-1. Find the device's IP: `netmon devices --sweep`, then match by MAC (PS5: Settings → Network →
-   Connection Status shows its IP and MAC).
-2. While the device is active (mid-game), run a long session covering all three segments:
+1. Find the device's IP: Devices tab (`3`) + `s`, or `netmon devices --sweep` — then match by
+   MAC (PS5: Settings → Network → Connection Status shows its IP and MAC).
+2. Pin it (`p`) — or from the shell run a long session covering all three segments:
    `netmon -d 2h --with-gateway --ping-target <device-ip> --ping-target 1.1.1.1`
 3. Read the segments:
    - drops on the **device target**, gateway + ISP clean → the device's own link (Wi-Fi
@@ -140,17 +136,19 @@ compare them with when the device displayed packet loss.
 
 Caveats: ping the device while it's awake (a sleeping console may ignore ICMP), and consoles
 often deprioritize ICMP under heavy download — judge by sustained drops, not single spikes.
+Pinning in the few seconds right after a subnet sweep can hit a silent-probe window while the
+kernel's ARP state settles; reports flag it explicitly (`ERROR: ping child exited without any
+output`) instead of faking 100% loss — pin before sweeping, or a few seconds after.
 
 ## Platform notes
 
 - **macOS** (primary target): everything works without root. `nettop` is wrapped in
   `script -q /dev/null` to defeat block buffering; killing the wrapper kills nettop (no orphans).
 - **Linux**: interface/ping/TCP stats work as-is. Per-app stats use `nethogs -t` when installed
-  (requires root) — marked *experimental*.
+  (requires root) — marked *experimental*. Silent loss (no timeout lines) is recovered from
+  `icmp_seq` gaps.
 - **Other platforms**: per-app and TCP-retransmit collectors degrade to "unavailable"; the rest
   still works if `ping` exists.
-- `sent` counts are estimates bounded by observed sequence numbers; right after a loss spike the
-  percentage converges as later replies reveal the gap (Linux prints nothing for lost packets).
 
 ## Architecture
 
@@ -161,19 +159,29 @@ state.rs                               Shared (Arc<Mutex>) counters + series, Vi
 collector/
   interfaces.rs   sysinfo counter deltas → throughput, peaks, chart series
   apps.rs         nettop CSV stream (macOS) / nethogs -t (Linux) → per-app deltas
-  ping.rs         one thread per target, parses `time=`/`icmp_seq` → loss, RTT, jitter
+  ping.rs         one thread per target: RTTs, timeout lines, seq-gap loss, stderr surfaced
   tcp.rs          netstat -s / /proc/net/snmp → retransmit deltas
 report.rs         windowed Report builder (ReportCursor), grades, JSON persistence
-tui/              ratatui app: live dashboard, reports browser (charts redrawn from series), help
+tui/              ratatui app: live dashboard, reports browser, devices (pin → mid-run collector),
+                  help
 headless.rs       one-line-per-interval mode
 ```
 
 Collectors run on their own threads and publish into shared state; the UI polls events at ~12fps
-and renders a cheap `ViewData` projection. Shutdown kills registered child processes, joins
-threads, and always writes the final report.
+and renders a cheap `ViewData` projection. Devices-tab pins spawn real collectors mid-run (the
+latency series is backfilled so charts and reports stay aligned); shutdown kills registered child
+processes, joins every thread, and always writes the final report.
 
 ## Tests
 
 ```sh
-cargo test        # parser unit tests: nettop CSV rows (dotted/comma names), ping time/seq parsing
+cargo test    # 9 unit tests: nettop CSV rows, ping time/seq parsing, drop recording via
+              # timeouts + seq gaps (deduped), ARP line parsing, duration parsing,
+              # mid-run target addition (series alignment + dedup)
+```
+
+## Regenerating the screenshots
+
+```sh
+./docs/screenshot.sh    # tmux + headless Chrome; scrubs hostname, home dir, LAN MACs/IPs
 ```
